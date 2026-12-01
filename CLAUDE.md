@@ -1,1 +1,2 @@
 - quand tu crées un worktree pour ce projet, copie les fichiers .env et .env.test dans ce worktree
+- règles de comptage des licences pour une banque désactivée : voir [docs/bank-deactivation-licence-counting.md](docs/bank-deactivation-licence-counting.md)
