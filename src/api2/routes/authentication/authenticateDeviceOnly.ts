@@ -32,12 +32,14 @@ export const authenticateDeviceOnly = async (req: Request, res: Response): Promi
       user_devices.session_auth_challenge_exp_time AS session_auth_challenge_exp_time
       FROM user_devices
       INNER JOIN users ON user_devices.user_id = users.id
+      INNER JOIN banks ON banks.id = users.bank_id
       WHERE
       users.email=$1
       AND user_devices.device_unique_id = $2
       AND user_devices.authorization_status='AUTHORIZED'
       AND (users.deactivated IS NULL OR users.deactivated = false)
       AND (users.archived IS NULL OR users.archived = false)
+      AND (banks.deactivated IS NULL OR banks.deactivated = false)
       AND user_devices.bank_id=$3
       LIMIT 1`,
       [safeBody.userEmail, safeBody.deviceId, bankIds.internalId],
