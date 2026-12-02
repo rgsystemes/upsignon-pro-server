@@ -49,7 +49,8 @@ export const checkDevice2 = async (req: any, res: any) => {
         ud.session_auth_challenge AS session_auth_challenge,
         ud.session_auth_challenge_exp_time AS session_auth_challenge_exp_time,
         COUNT(ud2.id) AS device_count,
-        banks.settings AS bank_settings
+        banks.settings AS bank_settings,
+        banks.deactivated AS bank_deactivated
       FROM user_devices AS ud
       INNER JOIN users ON ud.user_id = users.id
       INNER JOIN banks ON banks.id = users.bank_id
@@ -70,7 +71,13 @@ export const checkDevice2 = async (req: any, res: any) => {
       [userEmail, deviceId, bankIds.internalId],
     );
 
-    if (!dbRes || dbRes.rowCount === 0 || dbRes.rows[0].deactivated || dbRes.rows[0].archived) {
+    if (
+      !dbRes ||
+      dbRes.rowCount === 0 ||
+      dbRes.rows[0].deactivated ||
+      dbRes.rows[0].archived ||
+      dbRes.rows[0].bank_deactivated
+    ) {
       logInfo(req.body?.userEmail, 'checkDevice2 fail: device deleted');
       return res.status(403).json({ error: 'revoked' });
     }

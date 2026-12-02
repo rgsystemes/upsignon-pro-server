@@ -20,10 +20,7 @@ export const sendStatusUpdate = async (): Promise<void> => {
         resolve(stdout?.toString().trim() || 'unknown');
       });
     });
-    const nbVaultsResult = await db.query(
-      'SELECT COUNT(*) FROM users WHERE archived IS NOT TRUE',
-    );
-    const nbVaults = nbVaultsResult.rows[0].count;
+    const nbVaults = await getNbVaults();
     const statsByBank = await getStatsByBank();
     const statsByReseller = await getStatsByReseller();
     const userAppVersionsResult = await db.query(
@@ -168,7 +165,15 @@ const sendToUpSignOn = async (status: any) => {
   }
 };
 
-const getStatsByBank = async () => {
+// NB: deactivated banks' vaults are intentionally kept in this count: it is reported to the
+// ADV console as-is, and billable totals are computed (and filtered) downstream there.
+// See docs/bank-deactivation-licence-counting.md
+export const getNbVaults = async (): Promise<string> => {
+  const res = await db.query('SELECT COUNT(*) FROM users WHERE archived IS NOT TRUE');
+  return res.rows[0].count;
+};
+
+export const getStatsByBank = async () => {
   const res = await db.query(
     `SELECT
       banks.id,
@@ -177,6 +182,7 @@ const getStatsByBank = async () => {
       banks.stop_this_instance,
       banks.settings,
       banks.reseller_id,
+      banks.deactivated,
       COUNT(users.id) AS nb_users
     FROM banks
     LEFT JOIN users
@@ -200,14 +206,26 @@ const getStatsByBank = async () => {
   );
 };
 
-const getStatsByReseller = async () => {
+// NB: nb_vaults below intentionally counts every bank of the reseller, deactivated or not
+// (it is reported to the ADV console as-is). The per-bank nb_users/deactivated breakdown in
+// `banks` lets the ADV console compute a billable total that excludes deactivated banks.
+// See docs/bank-deactivation-licence-counting.md
+export const getStatsByReseller = async () => {
   const res = await db.query(`SELECT
       resellers.id,
       resellers.name,
       COUNT(users.id) AS nb_vaults,
       (SELECT COALESCE(
         jsonb_agg(
-          jsonb_build_object('id', banks.id, 'name', banks.name)
+          jsonb_build_object(
+            'id', banks.id,
+            'name', banks.name,
+            'deactivated', banks.deactivated,
+            'nb_users', (
+              SELECT COUNT(*) FROM users
+              WHERE users.bank_id = banks.id AND (users.archived IS NOT TRUE)
+            )
+          )
         ) FILTER (WHERE banks.id IS NOT NULL),
         '[]'::jsonb
       ) FROM banks WHERE banks.reseller_id = resellers.id) AS banks
