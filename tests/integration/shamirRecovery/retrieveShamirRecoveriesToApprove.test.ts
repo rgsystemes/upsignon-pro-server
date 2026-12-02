@@ -210,24 +210,20 @@ describe('retrieveShamirRecoveriesToApprove', () => {
 
       const u1 = testUsers[0];
       const u2 = testUsers[1];
-      expect(jsonCall.pendingRecoveryRequests[0].userVaultId).toBe(u1.id);
-      expect(jsonCall.pendingRecoveryRequests[0].email).toBe(u1.email);
-      expect(jsonCall.pendingRecoveryRequests[0].recoveryPublicKey).toBe(
-        'tempPublicKey2ForRecovery',
+      // The route does not guarantee a specific row order, so sort by userVaultId before asserting.
+      const sortedRequests = [...jsonCall.pendingRecoveryRequests].sort(
+        (a, b) => a.userVaultId - b.userVaultId,
       );
-      expect(jsonCall.pendingRecoveryRequests[0].shamirConfigId).toBe(2);
-      expect(jsonCall.pendingRecoveryRequests[0].closedShares).toEqual([
-        'encryptedShare1ForHolder2Config2',
-      ]);
-      expect(jsonCall.pendingRecoveryRequests[1].userVaultId).toBe(u2.id);
-      expect(jsonCall.pendingRecoveryRequests[1].email).toBe(u2.email);
-      expect(jsonCall.pendingRecoveryRequests[1].recoveryPublicKey).toBe(
-        'tempPublicKey3ForRecovery',
-      );
-      expect(jsonCall.pendingRecoveryRequests[1].shamirConfigId).toBe(2);
-      expect(jsonCall.pendingRecoveryRequests[1].closedShares).toEqual([
-        'encryptedShare2ForHolder2Config2',
-      ]);
+      expect(sortedRequests[0].userVaultId).toBe(u1.id);
+      expect(sortedRequests[0].email).toBe(u1.email);
+      expect(sortedRequests[0].recoveryPublicKey).toBe('tempPublicKey2ForRecovery');
+      expect(sortedRequests[0].shamirConfigId).toBe(2);
+      expect(sortedRequests[0].closedShares).toEqual(['encryptedShare1ForHolder2Config2']);
+      expect(sortedRequests[1].userVaultId).toBe(u2.id);
+      expect(sortedRequests[1].email).toBe(u2.email);
+      expect(sortedRequests[1].recoveryPublicKey).toBe('tempPublicKey3ForRecovery');
+      expect(sortedRequests[1].shamirConfigId).toBe(2);
+      expect(sortedRequests[1].closedShares).toEqual(['encryptedShare2ForHolder2Config2']);
     });
 
     it('should not return requests already approved by holder', async () => {

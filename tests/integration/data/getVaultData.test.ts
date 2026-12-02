@@ -1,4 +1,4 @@
-import { beforeEach, describe, it, jest, expect } from '@jest/globals';
+import { beforeEach, describe, it, expect } from '@jest/globals';
 import { Request, Response } from 'express';
 import { getVaultData } from '../../../src/api2/routes/data/getVaultData';
 import { cleanDatabase } from '../../setup/testHelpers';
