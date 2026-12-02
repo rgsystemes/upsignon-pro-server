@@ -94,11 +94,15 @@ Tests use `.env.test` for configuration. Key variables:
 ```env
 NODE_ENV=test
 DB_HOST=localhost
-DB_PORT=5432
+DB_PORT=5437
 DB_USER=postgres
 DB_PASS=postgres
-DB_NAME=postgres
+DB_NAME=upsignon_test
 ```
+
+⚠️ Tests truncate every table of `DB_NAME`. Never point `.env.test` to your dev database
+(the test setup refuses to run if `DB_NAME` does not contain "test"). Start the test database with
+`docker compose -f docker-compose.test.yml up -d`.
 
 ## Test Database Strategy
 

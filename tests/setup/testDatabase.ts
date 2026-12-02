@@ -10,11 +10,19 @@ export class TestDatabase {
   constructor() {
     this.config = {
       host: process.env.DB_HOST || 'localhost',
-      port: parseInt(process.env.DB_PORT || '5434'),
+      port: parseInt(process.env.DB_PORT || '5437'),
       user: process.env.DB_USER || 'postgres',
       password: process.env.DB_PASS || 'postgres',
-      database: process.env.DB_NAME || 'postgres',
+      database: process.env.DB_NAME || 'upsignon_test',
     };
+
+    // Safety net: the tests TRUNCATE every table, never let them run on a dev database.
+    if (!/test/i.test(this.config.database || '')) {
+      throw new Error(
+        `Refusing to run tests on database "${this.config.database}": its name must contain "test". ` +
+          'Check DB_NAME in .env.test (it must not be your dev database).',
+      );
+    }
   }
 
   async create() {
