@@ -98,9 +98,11 @@ export const checkBasicAuth2 = async (
   ${deviceIdSelect}
   u.id AS user_id,
   u.deactivated AS deactivated,
-  u.archived AS archived
+  u.archived AS archived,
+  b.deactivated AS bank_deactivated
 FROM user_devices AS ud
 INNER JOIN users AS u ON ud.user_id = u.id
+INNER JOIN banks AS b ON b.id = u.bank_id
 ${accountManagerOrRecipientJoin}
 WHERE
   u.email=$1
@@ -114,7 +116,13 @@ WHERE
   // Request DB
   const dbRes = await db.query(query, params);
 
-  if (!dbRes || dbRes.rowCount === 0 || dbRes.rows[0].deactivated || dbRes.rows[0].archived) {
+  if (
+    !dbRes ||
+    dbRes.rowCount === 0 ||
+    dbRes.rows[0].deactivated ||
+    dbRes.rows[0].archived ||
+    dbRes.rows[0].bank_deactivated
+  ) {
     logInfo(
       req.body?.userEmail,
       `checkBasicAuth2 fail: (not found) - request = ${query} - params = ${params}`,
@@ -181,10 +189,12 @@ export const checkDeviceAuth = async (
           users.id AS vaultid
         FROM user_devices
           INNER JOIN users ON user_devices.user_id = users.id
+          INNER JOIN banks ON banks.id = users.bank_id
         WHERE
           users.email=$1
           AND (users.deactivated IS NULL OR users.deactivated = false)
           AND (users.archived IS NULL OR users.archived = false)
+          AND (banks.deactivated IS NULL OR banks.deactivated = false)
           AND user_devices.device_unique_id = $2
           AND user_devices.bank_id=$3
         LIMIT 1`,

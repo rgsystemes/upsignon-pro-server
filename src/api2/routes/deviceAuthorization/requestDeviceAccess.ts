@@ -56,6 +56,13 @@ export const requestDeviceAccess2 = async (req: Request, res: Response) => {
     }
     const safeBody = joiRes.value;
 
+    const bankRes = await db.query(`SELECT deactivated FROM banks WHERE id=$1`, [
+      bankIds.internalId,
+    ]);
+    if (bankRes.rows[0]?.deactivated) {
+      return res.status(403).json({ error: 'user_deactivated' });
+    }
+
     // Request DB
     let userRes = await db.query(
       `SELECT

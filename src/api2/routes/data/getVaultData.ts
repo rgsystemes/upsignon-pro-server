@@ -76,6 +76,7 @@ export const getVaultData = async (req: any, res: any): Promise<void> => {
         users.allowed_to_export AS allowed_to_export,
         banks.settings AS bank_settings,
         banks.stop_this_instance,
+        banks.deactivated AS bank_deactivated,
         users.allowed_offline_mobile AS allowed_offline_mobile,
         users.allowed_offline_desktop AS allowed_offline_desktop,
         user_devices.device_type AS device_type,
@@ -117,8 +118,8 @@ export const getVaultData = async (req: any, res: any): Promise<void> => {
       logInfo(req.body?.userEmail, 'getVaultData fail: vault archived');
       return res.status(403).json({ error: 'user_archived' });
     }
-    if (dbRes.rows[0].deactivated) {
-      logInfo(req.body?.userEmail, 'getVaultData fail: vault deactivated');
+    if (dbRes.rows[0].deactivated || dbRes.rows[0].bank_deactivated) {
+      logInfo(req.body?.userEmail, 'getVaultData fail: vault or bank deactivated');
       return res.status(403).json({ error: 'user_deactivated' });
     }
     if (dbRes.rows[0].authorization_status === 'REVOKED_BY_ADMIN') {
