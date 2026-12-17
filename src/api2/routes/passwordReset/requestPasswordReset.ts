@@ -34,6 +34,7 @@ export const requestPasswordReset2 = async (req: any, res: any) => {
         users.id AS uid,
         users.deactivated AS deactivated,
         users.archived AS archived,
+        banks.deactivated AS bank_deactivated,
         user_devices.id AS did,
         user_devices.device_name AS device_name,
         user_devices.os_version AS os_version,
@@ -42,6 +43,7 @@ export const requestPasswordReset2 = async (req: any, res: any) => {
         user_devices.session_auth_challenge_exp_time AS session_auth_challenge_exp_time
       FROM user_devices
         INNER JOIN users ON user_devices.user_id = users.id
+        INNER JOIN banks ON banks.id = users.bank_id
       WHERE
         users.email=$1
         AND user_devices.device_unique_id = $2
@@ -55,7 +57,8 @@ export const requestPasswordReset2 = async (req: any, res: any) => {
       !authDbRes ||
       authDbRes.rowCount === 0 ||
       authDbRes.rows[0].deactivated ||
-      authDbRes.rows[0].archived
+      authDbRes.rows[0].archived ||
+      authDbRes.rows[0].bank_deactivated
     ) {
       logInfo(req.body?.userEmail, 'requestPasswordReset2 fail: no such authorized device');
       return res.status(401).end();

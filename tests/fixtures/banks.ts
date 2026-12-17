@@ -43,6 +43,7 @@ export type Bank = {
   stop_this_instance: boolean | null;
   public_id: string;
   reseller_id: string | null;
+  deactivated?: boolean | null;
 };
 
 const basicBank1: Bank = {
@@ -55,6 +56,7 @@ const basicBank1: Bank = {
   stop_this_instance: null,
   public_id: '6333b2b6-2598-4a31-a263-e1897b29d5f5',
   reseller_id: null,
+  deactivated: null,
 };
 const basicBank2: Bank = {
   id: 2,
@@ -66,6 +68,7 @@ const basicBank2: Bank = {
   stop_this_instance: null,
   public_id: '98073dee-c66b-4bce-b385-1b66bc76e7fc',
   reseller_id: null,
+  deactivated: null,
 };
 
 export const testBanks: Bank[] = [basicBank1, basicBank2];
@@ -73,8 +76,8 @@ export const testBanks: Bank[] = [basicBank1, basicBank2];
 export const addTestBanks = async () => {
   for (let b of testBanks) {
     await db.query(
-      `INSERT INTO banks (id, name, settings, created_at, ms_entra_config, redirect_url, stop_this_instance, public_id, reseller_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      `INSERT INTO banks (id, name, settings, created_at, ms_entra_config, redirect_url, stop_this_instance, public_id, reseller_id, deactivated)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [
         b.id,
         b.name,
@@ -85,6 +88,7 @@ export const addTestBanks = async () => {
         b.stop_this_instance,
         b.public_id,
         b.reseller_id,
+        b.deactivated ?? null,
       ],
     );
   }

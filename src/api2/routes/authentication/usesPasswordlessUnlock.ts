@@ -41,13 +41,14 @@ export const usesPasswordlessUnlockForEmail = async (
   const bankRes = await db.query(
     `SELECT
         b.ms_entra_vaults_use_passwordless_auth,
+        b.deactivated,
         EXISTS (SELECT 1 FROM bank_sso_config WHERE bank_id = b.id) AS sso_configured
       FROM banks AS b
       WHERE b.id = $1`,
     [bankId],
   );
-  if (bankRes.rowCount === 0) {
-    logInfo(email, 'usesPasswordlessUnlock fail: bad bank');
+  if (bankRes.rowCount === 0 || bankRes.rows[0].deactivated) {
+    logInfo(email, 'usesPasswordlessUnlock fail: bad bank or bank deactivated');
     return null;
   }
 

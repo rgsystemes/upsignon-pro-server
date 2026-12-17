@@ -17,7 +17,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
+          POSTGRES_DB: postgres_test
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -46,7 +46,7 @@ jobs:
           echo "DB_PORT=5432" >> .env.test
           echo "DB_USER=postgres" >> .env.test
           echo "DB_PASS=postgres" >> .env.test
-          echo "DB_NAME=postgres" >> .env.test
+          echo "DB_NAME=postgres_test" >> .env.test
 
       - name: Build TypeScript
         run: yarn run tsc
@@ -59,7 +59,7 @@ jobs:
           DB_PORT: 5432
           DB_USER: postgres
           DB_PASS: postgres
-          DB_NAME: postgres
+          DB_NAME: postgres_test
 
       - name: Upload coverage reports
         uses: codecov/codecov-action@v3

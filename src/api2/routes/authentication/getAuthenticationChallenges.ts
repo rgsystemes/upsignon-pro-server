@@ -39,6 +39,7 @@ export const getAuthenticationChallenges2 = async (req: any, res: any) => {
         ud.authorization_status AS authorization_status,
         b.settings AS bank_settings,
         b.stop_this_instance AS stop_this_instance,
+        b.deactivated AS bank_deactivated,
         ud.encrypted_password_backup_2 AS encrypted_password_backup_2
       FROM user_devices AS ud
       INNER JOIN users AS u ON ud.user_id = u.id
@@ -82,8 +83,8 @@ export const getAuthenticationChallenges2 = async (req: any, res: any) => {
       logInfo(userEmail, 'getAuthenticationChallenges2 fail: vault archived');
       return res.status(403).json({ error: 'user_archived' });
     }
-    if (dbRes.rows[0].deactivated) {
-      logInfo(userEmail, 'getAuthenticationChallenges2 fail: vault deactivated');
+    if (dbRes.rows[0].deactivated || dbRes.rows[0].bank_deactivated) {
+      logInfo(userEmail, 'getAuthenticationChallenges2 fail: vault or bank deactivated');
       return res.status(403).json({ error: 'user_deactivated' });
     }
     if (dbRes.rows[0].authorization_status === 'REVOKED_BY_ADMIN') {
