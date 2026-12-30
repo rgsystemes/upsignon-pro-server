@@ -6,13 +6,68 @@ const db = require(path.join(__dirname, './dbMigrationConnect'));
 
 // Imports a whole bank atomically: if any insert fails, nothing is kept.
 async function importBank(data, dbConnection, resellerId = null) {
+  await importBanks([data], dbConnection, resellerId);
+}
+
+// Imports several banks of the same source server atomically: if any insert fails, no bank is kept.
+// The Shamir data are imported once the users of all the banks have been imported, because the shareholders of
+// a bank's Shamir config can belong to another bank.
+async function importBanks(banksData, dbConnection, resellerId = null) {
+  checkImportedUsers(banksData);
   await dbConnection.query('BEGIN');
   try {
-    await importBankData(data, dbConnection, resellerId);
+    // ids of the source server => ids of the target server, for all the banks
+    const idMaps = { users: new Map(), devices: new Map(), shamirConfigs: new Map() };
+    const bankIds = [];
+    for (const data of banksData) {
+      bankIds.push(await importBankData(data, dbConnection, resellerId, idMaps));
+    }
+    for (let i = 0; i < banksData.length; i++) {
+      await importShamirConfigs(banksData[i], dbConnection, bankIds[i], idMaps);
+    }
+    for (const data of banksData) {
+      await importShamirConfigsDependencies(data, dbConnection, idMaps);
+    }
     await dbConnection.query('COMMIT');
   } catch (e) {
     await dbConnection.query('ROLLBACK');
     throw e;
+  }
+}
+
+// Throws if the users cannot be identified without ambiguity by their source id, or if the Shamir data reference users
+// that are not part of the import. Ignoring a missing shareholder is not an option: the minimum number of shares
+// could become unreachable.
+function checkImportedUsers(banksData) {
+  const userIds = new Set();
+  for (const data of banksData) {
+    for (const u of data.users) {
+      if (userIds.has(u.id)) {
+        throw new Error(
+          `User id ${u.id} is present several times. All the banks must come from the same server and be imported once.`,
+        );
+      }
+      userIds.add(u.id);
+    }
+  }
+
+  const errors = [];
+  for (const data of banksData) {
+    const missingIds = new Set(
+      [
+        ...(data.shamir_holders || []).map((sh) => sh.vault_id),
+        ...(data.shamir_shares || []).flatMap((ss) => [ss.vault_id, ss.holder_vault_id]),
+      ].filter((id) => !userIds.has(id)),
+    );
+    if (missingIds.size > 0) {
+      errors.push(`- bank "${data.bank.name}": missing vault ids ${[...missingIds].join(', ')}`);
+    }
+  }
+  if (errors.length > 0) {
+    throw new Error(
+      `Some Shamir configs involve vaults of banks that are not part of this import:\n${errors.join('\n')}\n` +
+        'Migrate all the banks of the source server together instead (see doc/DBTransferForResellers.md).',
+    );
   }
 }
 
@@ -23,7 +78,8 @@ function mapIds(ids, idMap) {
   return (ids || []).filter((id) => idMap.has(id)).map((id) => idMap.get(id));
 }
 
-async function importBankData(data, dbConnection, resellerId) {
+// Imports a bank without its Shamir data, adds its users and devices to idMaps and returns its new id.
+async function importBankData(data, dbConnection, resellerId, idMaps) {
   // BANK
   const bank = data.bank;
   const insertedBank = await dbConnection.query(
@@ -96,7 +152,6 @@ async function importBankData(data, dbConnection, resellerId) {
   }
 
   // USERS
-  const userIdMap = new Map();
   for (var i = 0; i < data.users.length; i++) {
     const u = data.users[i];
     const insertedUser = await dbConnection.query(
@@ -154,7 +209,7 @@ async function importBankData(data, dbConnection, resellerId) {
       ],
     );
     const newId = insertedUser.rows[0].id;
-    userIdMap.set(u.id, newId);
+    idMaps.users.set(u.id, newId);
 
     // data.data_stats = data.data_stats.map((row) => {
     //   if (row.user_id === u.id) {
@@ -196,47 +251,6 @@ async function importBankData(data, dbConnection, resellerId) {
         return row;
       }
     });
-
-    // Update shamir related data with new user IDs
-    if (data.shamir_holders) {
-      data.shamir_holders = data.shamir_holders.map((row) => {
-        if (row.vault_id === u.id) {
-          return {
-            ...row,
-            newVaultId: newId,
-          };
-        } else {
-          return row;
-        }
-      });
-    }
-
-    if (data.shamir_shares) {
-      data.shamir_shares = data.shamir_shares.map((row) => {
-        // A vault can be its own holder (vault_id === holder_vault_id),
-        // so both mappings must be checked independently.
-        let newRow = row;
-        if (row.vault_id === u.id) {
-          newRow = { ...newRow, newVaultId: newId };
-        }
-        if (row.holder_vault_id === u.id) {
-          newRow = { ...newRow, newHolderVaultId: newId };
-        }
-        return newRow;
-      });
-    }
-    if (data.shamir_recovery_requests) {
-      data.shamir_recovery_requests = data.shamir_recovery_requests.map((row) => {
-        if (row.vault_id === u.id) {
-          return {
-            ...row,
-            newVaultId: newId,
-          };
-        } else {
-          return row;
-        }
-      });
-    }
   }
 
   // URL LIST
@@ -329,7 +343,6 @@ async function importBankData(data, dbConnection, resellerId) {
     );
   }
   // USER DEVICES
-  const deviceIdMap = new Map();
   for (var i = 0; i < data.user_devices.length; i++) {
     const ud = data.user_devices[i];
     const insertedRes = await dbConnection.query(
@@ -374,21 +387,7 @@ async function importBankData(data, dbConnection, resellerId) {
       ],
     );
 
-    const newDeviceId = insertedRes.rows[0].id;
-    deviceIdMap.set(ud.id, newDeviceId);
-
-    if (data.shamir_recovery_requests) {
-      data.shamir_recovery_requests = data.shamir_recovery_requests.map((row) => {
-        if (row.creator_device_id === ud.id) {
-          return {
-            ...row,
-            newDeviceId: newDeviceId,
-          };
-        } else {
-          return row;
-        }
-      });
-    }
+    idMaps.devices.set(ud.id, insertedRes.rows[0].id);
   }
 
   // BANK SSO CONFIG
@@ -409,7 +408,7 @@ async function importBankData(data, dbConnection, resellerId) {
         row.old_email,
         row.new_email,
         row.newUserId,
-        mapIds(row.aware_devices, deviceIdMap),
+        mapIds(row.aware_devices, idMaps.devices),
         row.created_at,
         bankId,
       ],
@@ -456,7 +455,10 @@ async function importBankData(data, dbConnection, resellerId) {
   //   );
   // }
 
-  // SHAMIR CONFIGS
+  return bankId;
+}
+
+async function importShamirConfigs(data, dbConnection, bankId, idMaps) {
   if (data.shamir_configs) {
     for (var i = 0; i < data.shamir_configs.length; i++) {
       const sc = data.shamir_configs[i];
@@ -478,57 +480,26 @@ async function importBankData(data, dbConnection, resellerId) {
           sc.shareholder_emails ?? '{}',
         ],
       );
-      const newConfigId = insertedConfig.rows[0].id;
-
-      // Update mappings for shamir_holders and shamir_shares
-      if (data.shamir_holders) {
-        data.shamir_holders = data.shamir_holders.map((row) => {
-          if (row.shamir_config_id === sc.id) {
-            return {
-              ...row,
-              newShamirConfigId: newConfigId,
-            };
-          } else {
-            return row;
-          }
-        });
-      }
-
-      if (data.shamir_shares) {
-        data.shamir_shares = data.shamir_shares.map((row) => {
-          if (row.shamir_config_id === sc.id) {
-            return {
-              ...row,
-              newShamirConfigId: newConfigId,
-            };
-          } else {
-            return row;
-          }
-        });
-      }
-
-      if (data.shamir_recovery_requests) {
-        data.shamir_recovery_requests = data.shamir_recovery_requests.map((row) => {
-          if (row.shamir_config_id === sc.id) {
-            return {
-              ...row,
-              newShamirConfigId: newConfigId,
-            };
-          } else {
-            return row;
-          }
-        });
-      }
+      idMaps.shamirConfigs.set(sc.id, insertedConfig.rows[0].id);
     }
   }
+}
 
+// Imports the Shamir holders, shares and recovery requests.
+// The users and the Shamir configs of all the banks must have been imported before.
+async function importShamirConfigsDependencies(data, dbConnection, idMaps) {
   // SHAMIR HOLDERS
   if (data.shamir_holders) {
     for (var i = 0; i < data.shamir_holders.length; i++) {
       const sh = data.shamir_holders[i];
-      const insertedHolder = await dbConnection.query(
+      await dbConnection.query(
         'INSERT INTO shamir_holders (vault_id, shamir_config_id, nb_shares, created_at) VALUES ($1,$2,$3,$4) RETURNING id',
-        [sh.newVaultId, sh.newShamirConfigId, sh.nb_shares, sh.created_at],
+        [
+          idMaps.users.get(sh.vault_id),
+          idMaps.shamirConfigs.get(sh.shamir_config_id),
+          sh.nb_shares,
+          sh.created_at,
+        ],
       );
     }
   }
@@ -540,9 +511,9 @@ async function importBankData(data, dbConnection, resellerId) {
       await dbConnection.query(
         'INSERT INTO shamir_shares (vault_id, holder_vault_id, shamir_config_id, closed_shares, open_shares, created_at, open_at) VALUES ($1,$2,$3,$4,$5,$6,$7)',
         [
-          ss.newVaultId,
-          ss.newHolderVaultId,
-          ss.newShamirConfigId,
+          idMaps.users.get(ss.vault_id),
+          idMaps.users.get(ss.holder_vault_id),
+          idMaps.shamirConfigs.get(ss.shamir_config_id),
           ss.closed_shares,
           ss.open_shares,
           ss.created_at,
@@ -559,17 +530,17 @@ async function importBankData(data, dbConnection, resellerId) {
       await dbConnection.query(
         'INSERT INTO shamir_recovery_requests (vault_id, public_key, protected_recovery_key_pair, shamir_config_id, created_at, completed_at, status, expiry_date, denied_by, approved_by, creator_device_id, has_expiry_mail_been_sent) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
         [
-          srr.newVaultId,
+          idMaps.users.get(srr.vault_id),
           srr.public_key,
           srr.protected_recovery_key_pair,
-          srr.newShamirConfigId,
+          idMaps.shamirConfigs.get(srr.shamir_config_id),
           srr.created_at,
           srr.completed_at,
           srr.status,
           srr.expiry_date,
-          mapIds(srr.denied_by, userIdMap),
-          mapIds(srr.approved_by, userIdMap),
-          srr.creator_device_id == null ? null : srr.newDeviceId,
+          mapIds(srr.denied_by, idMaps.users),
+          mapIds(srr.approved_by, idMaps.users),
+          srr.creator_device_id == null ? null : idMaps.devices.get(srr.creator_device_id),
           srr.has_expiry_mail_been_sent ?? false,
         ],
       );
@@ -607,4 +578,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { importBank };
+module.exports = { importBank, importBanks };

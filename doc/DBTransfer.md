@@ -45,6 +45,8 @@ to uncrypt it.
   node ./scripts/bankDataImport.js <path_to_exported_data_file.json>
   ```
 
+- The export is aborted, without any change, if the bank shares Shamir configs with other banks (a trusted person belongs to another bank). Such a bank cannot be migrated alone: migrate all the banks of the server instead (see [DBTransferForResellers.md](DBTransferForResellers.md)).
+
 - Don't forget to delete the data file after you're done.
 
   ```
