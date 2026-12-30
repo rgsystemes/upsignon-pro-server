@@ -116,7 +116,7 @@ const sharingKeys = {
   },
 };
 
-const signingKeys = {
+export const signingKeys = {
   key1: {
     public: 'Oo9Do/g8Wak201deG8C902+a7VIEDzgZu6YFyuxqMCs=',
     private:
@@ -311,13 +311,17 @@ const basicUser5: User = {
 
 export const testUsers: User[] = [basicUser1, basicUser2, basicUser3, basicUser4, basicUser5];
 
-export const addTestUsers = async () => {
+/**
+ * @param idOffset added to the ids of the test users, to simulate a bank migrated from another server
+ * (the users keep their emails and keys but get new ids).
+ */
+export const addTestUsers = async (idOffset = 0) => {
   for (let u of testUsers) {
     await db.query(
       `INSERT INTO users (id, email, created_at, updated_at, bank_id, nb_accounts, nb_codes, nb_accounts_strong, nb_accounts_medium, nb_accounts_weak, nb_accounts_with_duplicated_password, nb_accounts_with_no_password, nb_accounts_red, nb_accounts_orange, nb_accounts_green, allowed_to_export, encrypted_data_2, sharing_public_key_2, allowed_offline_desktop, allowed_offline_mobile, settings_override, ms_entra_id, deactivated, archived, signing_public_key)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
       [
-        u.id,
+        u.id + idOffset,
         u.email,
         u.created_at,
         u.updated_at,

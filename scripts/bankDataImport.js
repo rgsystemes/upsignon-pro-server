@@ -461,7 +461,7 @@ async function importBankData(data, dbConnection, resellerId) {
     for (var i = 0; i < data.shamir_configs.length; i++) {
       const sc = data.shamir_configs[i];
       const insertedConfig = await dbConnection.query(
-        'INSERT INTO shamir_configs (name, min_shares, is_active, support_email, creator_email, bank_id, created_at, change, change_signatures) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+        'INSERT INTO shamir_configs (name, min_shares, is_active, support_email, creator_email, bank_id, created_at, change, change_signatures, shareholder_emails) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
         [
           sc.name,
           sc.min_shares,
@@ -471,7 +471,11 @@ async function importBankData(data, dbConnection, resellerId) {
           bankId,
           sc.created_at,
           sc.change,
-          sc.change_signatures,
+          // pg would serialize a JS array as a Postgres array (not as JSON) for the jsonb column
+          sc.change_signatures == null ? null : JSON.stringify(sc.change_signatures),
+          // Keyed by source vault ids on purpose: it is looked up with the vault ids of the signed
+          // `change`, which cannot be converted without invalidating its signatures.
+          sc.shareholder_emails ?? '{}',
         ],
       );
       const newConfigId = insertedConfig.rows[0].id;

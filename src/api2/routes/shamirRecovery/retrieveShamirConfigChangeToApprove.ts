@@ -4,12 +4,12 @@ import { logError, logInfo } from '../../../helpers/logger';
 import { checkBasicAuth2 } from '../../helpers/authorizationChecks';
 import {
   ShamirChange,
-  ShamirChangeSignature,
   ShamirConfigHistoryForBankFromDb,
   ShamirConfigWithHolders,
   ShamirConfigWithHoldersFromDb,
   ShamirShareholderFootprint,
 } from './types';
+import { hasSignedShamirChange } from './_shamirChangeSignatures';
 
 export const retrieveShamirConfigChangeToApprove = async (
   req: Request,
@@ -44,7 +44,8 @@ export const retrieveShamirConfigChangeToApprove = async (
                 SELECT COALESCE(json_agg(json_build_object(
                   'vaultId', sh1.vault_id,
                   'nbShares', sh1.nb_shares,
-                  'publicSigningKey', u.signing_public_key
+                  'publicSigningKey', u.signing_public_key,
+                  'email', u.email
                 )), '[]')
                 FROM shamir_holders sh1
                 INNER JOIN users u ON u.id = sh1.vault_id
@@ -66,6 +67,11 @@ export const retrieveShamirConfigChangeToApprove = async (
       `,
       [basicAuth.userId],
     );
+
+    const userKeyRes = await db.query('SELECT signing_public_key FROM users WHERE id=$1', [
+      basicAuth.userId,
+    ]);
+    const userSigningPublicKey: string | null = userKeyRes.rows[0]?.signing_public_key || null;
 
     // 2 - Filter config changes that the user needs to approve
     // - 2a - first shamir config for the bank: the shareholders of that config need to approve
@@ -93,10 +99,15 @@ export const retrieveShamirConfigChangeToApprove = async (
       }
 
       // Check the user has signed the change
+      // (never compare holderVaultId with the user's id: signatures made before a bank migration carry the
+      // vault ids of the original server, which may designate another shareholder on this server)
       const ultimateConfig = scfh.all_configs[scfh.all_configs.length - 1];
       const changeSignatures = ultimateConfig.changeSignatures;
-      const hasSigned = changeSignatures.some((cs: ShamirChangeSignature) => {
-        return cs.holderVaultId === basicAuth.userId;
+      const hasSigned = hasSignedShamirChange({
+        changeSignatures,
+        rawChange: ultimateConfig.change,
+        dbConfigId: ultimateConfig.id,
+        signingPublicKey: userSigningPublicKey,
       });
       if (!hasSigned) {
         changesToBeSigned.push({
@@ -107,22 +118,18 @@ export const retrieveShamirConfigChangeToApprove = async (
       }
     });
 
-    // 3 - Get the bank names and emails for all shareholder's banks
+    // 3 - Get the bank names for all shareholder's banks
     const allBankIds: string[] = [];
-    const allShareholderIds: number[] = [];
-    const extractBankIdAndShareholderId = (s: ShamirShareholderFootprint) => {
+    const extractBankId = (s: ShamirShareholderFootprint) => {
       if (!allBankIds.includes(s.vaultBankPublicId)) {
         allBankIds.push(s.vaultBankPublicId);
-      }
-      if (!allShareholderIds.includes(s.vaultId)) {
-        allShareholderIds.push(s.vaultId);
       }
     };
     changesToBeSigned.forEach((c) => {
       c.shamirConfigHistory.forEach((h) => {
         const change = JSON.parse(h.change) as ShamirChange;
-        change.previousShamirConfig?.shareholders.forEach(extractBankIdAndShareholderId);
-        change.thisShamirConfig.shareholders.forEach(extractBankIdAndShareholderId);
+        change.previousShamirConfig?.shareholders.forEach(extractBankId);
+        change.thisShamirConfig.shareholders.forEach(extractBankId);
       });
     });
 
@@ -137,20 +144,10 @@ export const retrieveShamirConfigChangeToApprove = async (
       allBanksMap[b.public_id] = b.name;
     }
 
-    // Get the map of vaultId/email
-    // To account for potential email address changes and vault deletions,
-    // do use current vault emails with a fallback to emails stored immutably in the config.
-    const currentShareholderEmailsRes = await db.query(
-      'SELECT id, email FROM users WHERE id = ANY($1)',
-      [allShareholderIds],
-    );
-    const currentShareHolderEmails: { [vaultId: number]: string } = {};
-    for (let i = 0; i < currentShareholderEmailsRes.rows.length; i++) {
-      const v = currentShareholderEmailsRes.rows[i];
-      currentShareHolderEmails[v.id] = v.email;
-    }
-
     const enhancedChangesToBeSigned = changesToBeSigned.map((ctbs) => {
+      // To account for potential email address changes and vault deletions,
+      // do use current vault emails with a fallback to emails stored immutably in the config.
+      const currentEmailsBySigningKey = getCurrentEmailsBySigningKey(ctbs.shamirConfigHistory);
       let previousConfigPastShareholderEmails: {
         [vaultId: number]: string;
       } = {};
@@ -160,15 +157,29 @@ export const retrieveShamirConfigChangeToApprove = async (
         shamirConfigHistory: ctbs.shamirConfigHistory.map((sc: ShamirConfigWithHoldersFromDb) => {
           const pastShareholderEmails: {
             [vaultId: number]: string;
-          } = JSON.parse(sc.shareholderEmails);
+          } = sc.shareholderEmails ? JSON.parse(sc.shareholderEmails) : {};
+          // Emails are returned in two maps:
+          //   - keyed by signing key: reliable, used by recent apps,
+          //   - keyed by the vault ids declared in the change footprints: for older apps only. After a bank migration,
+          //     the same id may designate two different shareholders in the previous and in the new config.
+          const change = JSON.parse(sc.change) as ShamirChange;
           const mergedShareholderEmails: { [vaultId: number]: string } = {};
-          for (let vId in previousConfigPastShareholderEmails) {
-            mergedShareholderEmails[vId] =
-              currentShareHolderEmails[vId] || previousConfigPastShareholderEmails[vId] || '--';
+          const shareholderEmailsBySigningKey: { [signingKey: string]: string } = {};
+          for (const sh of change.previousShamirConfig?.shareholders || []) {
+            const email =
+              currentEmailsBySigningKey.get(sh.vaultSigningPubKey) ||
+              previousConfigPastShareholderEmails[sh.vaultId] ||
+              '--';
+            mergedShareholderEmails[sh.vaultId] = email;
+            shareholderEmailsBySigningKey[sh.vaultSigningPubKey] = email;
           }
-          for (let vId in pastShareholderEmails) {
-            mergedShareholderEmails[vId] =
-              currentShareHolderEmails[vId] || pastShareholderEmails[vId];
+          for (const sh of change.thisShamirConfig.shareholders) {
+            const email =
+              currentEmailsBySigningKey.get(sh.vaultSigningPubKey) ||
+              pastShareholderEmails[sh.vaultId] ||
+              '--';
+            mergedShareholderEmails[sh.vaultId] = email;
+            shareholderEmailsBySigningKey[sh.vaultSigningPubKey] = email;
           }
           previousConfigPastShareholderEmails = pastShareholderEmails;
 
@@ -182,6 +193,7 @@ export const retrieveShamirConfigChangeToApprove = async (
             change: sc.change,
             changeSignatures: sc.changeSignatures,
             shareholderEmails: mergedShareholderEmails,
+            shareholderEmailsBySigningKey,
           } as ShamirConfigWithHolders;
         }),
       };
@@ -194,4 +206,31 @@ export const retrieveShamirConfigChangeToApprove = async (
     res.status(400).end();
     return;
   }
+};
+
+/**
+ * Returns the current emails of the shareholders of a bank's configs, by signing public key.
+ *
+ * SECURITY:
+ *   - only the registered holders of these configs are considered. Any user can declare any signing public key for
+ *     their own vault, so searching this key among all users would let them pass their email off as a shareholder's.
+ *   - the vault ids declared in the changes are not used either: after a bank migration, they may designate users
+ *     of another bank.
+ *   - a key declared by several holders is omitted, since its real owner cannot be determined.
+ */
+const getCurrentEmailsBySigningKey = (
+  configs: ShamirConfigWithHoldersFromDb[],
+): Map<string, string> => {
+  const holdersByKey = new Map<string, Map<number, string>>();
+  for (const holder of configs.flatMap((c) => c.activeHolders)) {
+    if (!holder.publicSigningKey) continue;
+    const holders = holdersByKey.get(holder.publicSigningKey) || new Map<number, string>();
+    holders.set(holder.vaultId, holder.email);
+    holdersByKey.set(holder.publicSigningKey, holders);
+  }
+  const emails = new Map<string, string>();
+  for (const [key, holders] of holdersByKey) {
+    if (holders.size === 1) emails.set(key, [...holders.values()][0]);
+  }
+  return emails;
 };
