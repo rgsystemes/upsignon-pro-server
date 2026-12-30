@@ -4,7 +4,19 @@ const path = require('path');
 const fs = require('fs');
 const db = require(path.join(__dirname, './dbMigrationConnect'));
 
+// Imports a whole bank atomically: if any insert fails, nothing is kept.
 async function importBank(data, dbConnection, resellerId = null) {
+  await dbConnection.query('BEGIN');
+  try {
+    await importBankData(data, dbConnection, resellerId);
+    await dbConnection.query('COMMIT');
+  } catch (e) {
+    await dbConnection.query('ROLLBACK');
+    throw e;
+  }
+}
+
+async function importBankData(data, dbConnection, resellerId) {
   // BANK
   const bank = data.bank;
   const insertedBank = await dbConnection.query(
@@ -199,19 +211,16 @@ async function importBank(data, dbConnection, resellerId = null) {
 
     if (data.shamir_shares) {
       data.shamir_shares = data.shamir_shares.map((row) => {
+        // A vault can be its own holder (vault_id === holder_vault_id),
+        // so both mappings must be checked independently.
+        let newRow = row;
         if (row.vault_id === u.id) {
-          return {
-            ...row,
-            newVaultId: newId,
-          };
-        } else if (row.holder_vault_id === u.id) {
-          return {
-            ...row,
-            newHolderVaultId: newId,
-          };
-        } else {
-          return row;
+          newRow = { ...newRow, newVaultId: newId };
         }
+        if (row.holder_vault_id === u.id) {
+          newRow = { ...newRow, newHolderVaultId: newId };
+        }
+        return newRow;
       });
     }
     if (data.shamir_recovery_requests) {
@@ -564,11 +573,18 @@ async function main() {
   const data = JSON.parse(dataString);
 
   await db.connect();
-  await importBank(data, db);
-  console.log(
-    'Import completed\n=========================\nDO NOT FORGET TO TRANSFER THE LICENCES TOO!\n=========================',
-  );
-  await db.release();
+  try {
+    await importBank(data, db);
+    console.log(
+      'Import completed\n=========================\nDO NOT FORGET TO TRANSFER THE LICENCES TOO!\n=========================',
+    );
+  } catch (e) {
+    console.error('Import failed, transaction rolled back. Nothing was imported.');
+    console.error(e);
+    process.exitCode = 1;
+  } finally {
+    await db.release();
+  }
 }
 
 if (require.main === module) {
