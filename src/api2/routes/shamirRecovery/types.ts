@@ -31,7 +31,8 @@ export type ShamirChange = {
 export type ShamirHolder = {
   vaultId: number;
   nbShares: number;
-  publicSigningKey: string;
+  publicSigningKey: string | null;
+  email: string;
 };
 
 export type ShamirConfigWithHoldersFromDb = {
@@ -59,7 +60,10 @@ export type ShamirConfigWithHolders = {
   change: string;
   changeSignatures: ShamirChangeSignature[];
   activeHolders: ShamirHolder[];
+  // Keyed by the vault ids declared in the change. Ambiguous after a bank migration (the same id may designate two
+  // shareholders in previousShamirConfig and thisShamirConfig), kept for apps that do not read the map below.
   shareholderEmails: { [vaultId: number]: string };
+  shareholderEmailsBySigningKey: { [signingKey: string]: string };
 };
 
 export type ShamirConfigHistoryForBankFromDb = {
