@@ -16,19 +16,19 @@ async function importBank(data, dbConnection, resellerId = null) {
   }
 }
 
+// Converts a list of ids from the source database to the ids of the target database.
+// Ids without a match (vault or device not imported) are dropped, because they could
+// otherwise designate an unrelated row in the target database.
+function mapIds(ids, idMap) {
+  return (ids || []).filter((id) => idMap.has(id)).map((id) => idMap.get(id));
+}
+
 async function importBankData(data, dbConnection, resellerId) {
   // BANK
   const bank = data.bank;
   const insertedBank = await dbConnection.query(
-    "INSERT INTO banks (name, settings, created_at, ms_entra_config, redirect_url, stop_this_instance, public_id, reseller_id) VALUES ($1,$2,$3,$4,'',true,$5,$6) RETURNING id",
-    [
-      bank.name,
-      bank.settings,
-      bank.created_at,
-      bank.ms_entra_config,
-      bank.public_id,
-      resellerId,
-    ],
+    "INSERT INTO banks (name, settings, created_at, ms_entra_config, redirect_url, stop_this_instance, public_id, reseller_id) VALUES ($1,$2,$3,$4,'',false,$5,$6) RETURNING id",
+    [bank.name, bank.settings, bank.created_at, bank.ms_entra_config, bank.public_id, resellerId],
   );
 
   if (insertedBank.rowCount === 0) {
@@ -96,6 +96,7 @@ async function importBankData(data, dbConnection, resellerId) {
   }
 
   // USERS
+  const userIdMap = new Map();
   for (var i = 0; i < data.users.length; i++) {
     const u = data.users[i];
     const insertedUser = await dbConnection.query(
@@ -153,6 +154,7 @@ async function importBankData(data, dbConnection, resellerId) {
       ],
     );
     const newId = insertedUser.rows[0].id;
+    userIdMap.set(u.id, newId);
 
     // data.data_stats = data.data_stats.map((row) => {
     //   if (row.user_id === u.id) {
@@ -327,6 +329,7 @@ async function importBankData(data, dbConnection, resellerId) {
     );
   }
   // USER DEVICES
+  const deviceIdMap = new Map();
   for (var i = 0; i < data.user_devices.length; i++) {
     const ud = data.user_devices[i];
     const insertedRes = await dbConnection.query(
@@ -372,6 +375,7 @@ async function importBankData(data, dbConnection, resellerId) {
     );
 
     const newDeviceId = insertedRes.rows[0].id;
+    deviceIdMap.set(ud.id, newDeviceId);
 
     if (data.shamir_recovery_requests) {
       data.shamir_recovery_requests = data.shamir_recovery_requests.map((row) => {
@@ -401,7 +405,14 @@ async function importBankData(data, dbConnection, resellerId) {
     const row = data.changed_emails[i];
     await dbConnection.query(
       'INSERT INTO changed_emails (old_email, new_email, user_id, aware_devices, created_at, bank_id) VALUES ($1,$2,$3,to_json($4::int[]),$5,$6)',
-      [row.old_email, row.new_email, row.newUserId, row.aware_devices, row.created_at, bankId],
+      [
+        row.old_email,
+        row.new_email,
+        row.newUserId,
+        mapIds(row.aware_devices, deviceIdMap),
+        row.created_at,
+        bankId,
+      ],
     );
   }
 
@@ -542,7 +553,7 @@ async function importBankData(data, dbConnection, resellerId) {
     for (var i = 0; i < data.shamir_recovery_requests.length; i++) {
       const srr = data.shamir_recovery_requests[i];
       await dbConnection.query(
-        'INSERT INTO shamir_recovery_requests (vault_id, public_key, protected_recovery_key_pair, shamir_config_id, created_at, completed_at, status, expiry_date, denied_by, approved_by, creator_device_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+        'INSERT INTO shamir_recovery_requests (vault_id, public_key, protected_recovery_key_pair, shamir_config_id, created_at, completed_at, status, expiry_date, denied_by, approved_by, creator_device_id, has_expiry_mail_been_sent) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
         [
           srr.newVaultId,
           srr.public_key,
@@ -552,9 +563,10 @@ async function importBankData(data, dbConnection, resellerId) {
           srr.completed_at,
           srr.status,
           srr.expiry_date,
-          srr.denied_by,
-          srr.approved_by,
+          mapIds(srr.denied_by, userIdMap),
+          mapIds(srr.approved_by, userIdMap),
           srr.creator_device_id == null ? null : srr.newDeviceId,
+          srr.has_expiry_mail_been_sent ?? false,
         ],
       );
     }
