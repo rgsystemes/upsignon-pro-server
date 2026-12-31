@@ -25,6 +25,7 @@ BEWARE NOT TO RUN `exportAllBanksAndSetRedirection.js` script to "test" the proc
 4. SaaS server side
 
 - run `node upsignon-pro-server/scripts/importAllBanks.js onprem <resellerId>`
+- Either all the banks are imported or none. If the script ends with "Import failed", nothing was imported: do not go on with the next steps before having fixed the error and run the script again.
 
 5. On-premise server side
 

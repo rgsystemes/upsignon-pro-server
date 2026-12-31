@@ -88,6 +88,22 @@ async function exportDbAndSetRedirection(bankId, dbConnection) {
   }
 }
 
+// Returns the names of the other banks that share a Shamir config with this bank, either because one of their users is
+// a shareholder of this bank's configs or because one of this bank's users is a shareholder of theirs.
+async function getBanksLinkedByShamir(bankId, dbConnection) {
+  const res = await dbConnection.query(
+    `SELECT DISTINCT b.id, b.name
+    FROM shamir_holders sh
+    INNER JOIN shamir_configs sc ON sc.id = sh.shamir_config_id
+    INNER JOIN users u ON u.id = sh.vault_id
+    INNER JOIN banks b ON b.id IN (sc.bank_id, u.bank_id)
+    WHERE sc.bank_id != u.bank_id AND $1::int IN (sc.bank_id, u.bank_id) AND b.id != $1::int
+    ORDER BY b.id`,
+    [bankId],
+  );
+  return res.rows.map((b) => `${b.name} (id ${b.id})`);
+}
+
 async function main() {
   /* eslint-disable @typescript-eslint/no-var-requires */
   const bankId = parseInt(process.argv[2]);
@@ -105,6 +121,16 @@ async function main() {
   }
 
   await db.connect();
+  // Check this before the export, which shuts the bank down on this server.
+  const linkedBanks = await getBanksLinkedByShamir(bankId, db);
+  if (linkedBanks.length > 0) {
+    console.error(
+      `Export aborted, nothing was changed. This bank shares Shamir configs with: ${linkedBanks.join(', ')}.\n` +
+        'It cannot be migrated alone: migrate all the banks of this server instead (see doc/DBTransferForResellers.md).',
+    );
+    await db.release();
+    process.exit(1);
+  }
   const data = await exportDbAndSetRedirection(bankId, db);
   fs.writeFileSync(filePath, JSON.stringify(data));
   await db.release();
@@ -114,4 +140,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { exportDbAndSetRedirection };
+module.exports = { exportDbAndSetRedirection, getBanksLinkedByShamir };

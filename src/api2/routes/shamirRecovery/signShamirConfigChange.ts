@@ -3,13 +3,17 @@ import { db } from '../../../helpers/db';
 import { logError, logInfo } from '../../../helpers/logger';
 import { checkBasicAuth2 } from '../../helpers/authorizationChecks';
 import Joi from 'joi';
-import { ShamirChange, ShamirChangeSignature, ShamirShareholderFootprint } from './types';
-import libsodium from 'libsodium-wrappers';
-import { fromBase64 } from '../../helpers/base64Convert';
+import { ShamirChange, ShamirChangeSignature } from './types';
 import { sendShamirConfigChangeApprovedToAdminsCCTrustedPersons } from '../../../emails/shamir/sendShamirConfigChangeApproved';
 import { getShareholdersEmailsForConfig } from './_trustedPersonsEmails';
 import { getBankInfoForConfig } from './_bankInfoForConfig';
 import { sendShamirConfigChangeRejectedToAdminsCCTrustedPersons } from '../../../emails/shamir/sendShamirConfigChangeRejected';
+import {
+  hasSignedShamirChange,
+  isShamirChangeSignatureValid,
+  totalShamirSigningShares,
+} from './_shamirChangeSignatures';
+import { findPreviousShamirConfigInBank } from './_previousShamirConfig';
 
 export const signShamirConfigChange = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -47,7 +51,8 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
       `SELECT
         sc.change,
         sc.name,
-        sc.change_signatures
+        sc.change_signatures,
+        sc.bank_id
       FROM shamir_configs sc
       WHERE sc.id = $1
       `,
@@ -70,10 +75,20 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
     }
     const authorityConfig = changeObject.previousShamirConfig;
 
-    let isLegitimate = !!authorityConfig.shareholders.find(
-      (sh) =>
-        sh.vaultId === basicAuth.userId && sh.vaultBankPublicId === basicAuth.bankIds.publicId,
-    );
+    const shareHolderRes = await db.query('SELECT signing_public_key FROM users WHERE id=$1', [
+      basicAuth.userId,
+    ]);
+    const userSigningPublicKey: string | null = shareHolderRes.rows[0]?.signing_public_key || null;
+
+    // Shareholders are identified by their signing key, not by their vault id
+    // (vault ids declared in the change may be those of another server if the bank was migrated).
+    const isLegitimate =
+      !!userSigningPublicKey &&
+      !!authorityConfig.shareholders.find(
+        (sh) =>
+          sh.vaultSigningPubKey === userSigningPublicKey &&
+          sh.vaultBankPublicId === basicAuth.bankIds.publicId,
+      );
 
     if (!isLegitimate) {
       logInfo(req.body?.userEmail, 'Not legitimate to sign shamir config change.');
@@ -82,10 +97,16 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
     }
 
     // 2 - Check the user has not already signed
-    const signatures = configToBeSigned.change_signatures;
+    // (never compare holderVaultId with the user's id: signatures made before a bank migration carry the
+    // vault ids of the original server, which may designate another shareholder on this server)
+    const signatures: ShamirChangeSignature[] | null = configToBeSigned.change_signatures;
     if (
-      signatures &&
-      signatures.find((s: ShamirChangeSignature) => s.holderVaultId === basicAuth.userId)
+      hasSignedShamirChange({
+        changeSignatures: signatures,
+        rawChange: configToBeSigned.change,
+        dbConfigId: safeBody.shamirConfigId,
+        signingPublicKey: userSigningPublicKey,
+      })
     ) {
       logInfo(req.body?.userEmail, 'This holder has already signed this change.');
       res.status(403).json({ error: 'already_signed' });
@@ -93,25 +114,13 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
     }
 
     // Check the signature validity
-    const shareHolderRes = await db.query('SELECT signing_public_key FROM users WHERE id=$1', [
-      basicAuth.userId,
-    ]);
-    const signingPubKey = fromBase64(shareHolderRes.rows[0].signing_public_key);
-    const signedBytes = fromBase64(safeBody.signature);
-
-    const expectedSignedMessage = libsodium.from_string(
-      JSON.stringify({
-        configChange: configToBeSigned.change,
-        shamirConfigId: safeBody.shamirConfigId,
-        signedAt: safeBody.signedAt,
-        approved: safeBody.approved,
-      }),
-    );
-    const isSignatureVerified = libsodium.crypto_sign_verify_detached(
-      signedBytes,
-      expectedSignedMessage,
-      signingPubKey,
-    );
+    // (new signatures are always made with the current database id of the config)
+    const isSignatureVerified = isShamirChangeSignatureValid({
+      rawChange: configToBeSigned.change,
+      signableConfigIds: [safeBody.shamirConfigId],
+      signature: safeBody,
+      signingPublicKey: userSigningPublicKey,
+    });
 
     if (!isSignatureVerified) {
       logInfo(req.body?.userEmail, 'Invalid signature.');
@@ -119,10 +128,24 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
       return;
     }
 
+    // Find the database row of the authority config (never use authorityConfig.configId for this)
+    const authorityDbConfig = await findPreviousShamirConfigInBank({
+      bankId: configToBeSigned.bank_id,
+      configId: safeBody.shamirConfigId,
+      previousFootprint: authorityConfig,
+    });
+    if (!authorityDbConfig) {
+      logInfo(req.body?.userEmail, 'Previous shamir config not found in bank.');
+      res.status(403).end();
+      return;
+    }
+
     const authorityShareHolders = authorityConfig.shareholders;
-    const initialTotalRefusingShares = totalSigningShares({
-      authorityShareHolders,
+    const initialTotalRefusingShares = totalShamirSigningShares({
+      shareholders: authorityShareHolders,
       changeSignatures: signatures,
+      rawChange: configToBeSigned.change,
+      dbConfigId: safeBody.shamirConfigId,
       approvedValue: false,
     });
 
@@ -154,23 +177,27 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
       // Count the number of approving shares.
       // BEWARE not to count the same shareholder twice !
       // (if someone manually edited the signatures array in db to duplicate a signature several times for instance)
-      const totalApprovingShares: number = totalSigningShares({
-        authorityShareHolders,
+      const totalApprovingShares: number = totalShamirSigningShares({
+        shareholders: authorityShareHolders,
         changeSignatures,
+        rawChange: configToBeSigned.change,
+        dbConfigId: safeBody.shamirConfigId,
         approvedValue: true,
       });
 
       const acceptLanguage = req.headers['accept-language'];
-      const trustedPersonEmails = await getShareholdersEmailsForConfig(authorityConfig.configId);
-      const bankInfo = await getBankInfoForConfig(authorityConfig.configId);
+      const trustedPersonEmails = await getShareholdersEmailsForConfig(authorityDbConfig.id);
+      const bankInfo = await getBankInfoForConfig(authorityDbConfig.id);
       if (authorityConfig.minShares <= totalApprovingShares) {
         // Deactivate old config.
-        await db.query('UPDATE shamir_configs SET is_active=false WHERE id=$1', [
-          authorityConfig.configId,
+        await db.query('UPDATE shamir_configs SET is_active=false WHERE id=$1 AND bank_id=$2', [
+          authorityDbConfig.id,
+          configToBeSigned.bank_id,
         ]);
         // Activate new config.
-        await db.query('UPDATE shamir_configs SET is_active=true WHERE id=$1', [
+        await db.query('UPDATE shamir_configs SET is_active=true WHERE id=$1 AND bank_id=$2', [
           safeBody.shamirConfigId,
+          configToBeSigned.bank_id,
         ]);
 
         // send success notification email to admins and shareholders of both configs
@@ -187,9 +214,11 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
       }
 
       // in case that signature makes it impossible to ever have the new config approved, notify admins and shareholders
-      const totalRefusingShares: number = totalSigningShares({
-        authorityShareHolders,
+      const totalRefusingShares: number = totalShamirSigningShares({
+        shareholders: authorityShareHolders,
         changeSignatures,
+        rawChange: configToBeSigned.change,
+        dbConfigId: safeBody.shamirConfigId,
         approvedValue: false,
       });
       const totalAvailableShares = authorityShareHolders.reduce((sum: number, nextShareholder) => {
@@ -219,26 +248,4 @@ export const signShamirConfigChange = async (req: Request, res: Response): Promi
     res.status(400).end();
     return;
   }
-};
-
-const totalSigningShares = ({
-  authorityShareHolders,
-  changeSignatures,
-  approvedValue,
-}: {
-  authorityShareHolders: ShamirShareholderFootprint[];
-  changeSignatures: ShamirChangeSignature[] | null;
-  approvedValue: boolean;
-}): number => {
-  if (!changeSignatures) return 0;
-  // SECURITY WARNING: make sure the algorithm cannot count the same signature twice
-  // or several signatures of the same shareholder.
-  return authorityShareHolders.reduce((sum: number, nextShareholder) => {
-    const signature = changeSignatures.find((s) => s.holderVaultId === nextShareholder.vaultId);
-    if (signature && signature.approved == approvedValue) {
-      return sum + nextShareholder.nbShares;
-    } else {
-      return sum;
-    }
-  }, 0);
 };
