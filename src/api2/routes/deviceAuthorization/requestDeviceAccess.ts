@@ -42,10 +42,10 @@ export const requestDeviceAccess2 = async (req: Request, res: Response) => {
       userEmail: Joi.string().email().lowercase().required(),
       deviceId: Joi.string().required(),
       devicePublicKey: Joi.string().required(),
-      deviceName: Joi.string().required(),
+      deviceName: Joi.string().max(512).required(),
       deviceType: Joi.string(),
       osFamily: Joi.string().required(),
-      osNameAndVersion: Joi.string().required(),
+      osNameAndVersion: Joi.string().max(512).required(),
       installType: Joi.string().required(),
       appVersion: Joi.string().required(),
       openidSession: Joi.string(),
@@ -119,7 +119,11 @@ export const requestDeviceAccess2 = async (req: Request, res: Response) => {
     if (!deviceInDb) {
       // IF DEVICE DOES NOT YET EXIST, CHECK PLATFORM
       const userAllowedOnPlatform = isAllowedOnPlatform(
-        safeBody.osFamily + safeBody.osNameAndVersion + safeBody.deviceType,
+        {
+          osFamily: safeBody.osFamily,
+          osNameAndVersion: safeBody.osNameAndVersion,
+          deviceType: safeBody.deviceType,
+        },
         userRes.rows[0].bank_settings as BANK_SETTINGS,
         userRes.rows[0].settings_override as USER_SETTINGS_OVERRIDE,
       );
