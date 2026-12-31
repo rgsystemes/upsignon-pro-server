@@ -5,7 +5,7 @@ import Joi from 'joi';
 import { db } from '../../../helpers/db';
 import { sendShamirSecurityAlertToAdmins } from '../../../emails/shamir/sendShamirSecurityAlertToAdmins';
 
-/// Sends a security alert to all bank admins and superadmins
+/// Sends a security alert to the support, all bank admins and the superadmins who receive shamir alerts
 ///
 /// - requires an authenticated user
 /// - sends an email alert only once per day

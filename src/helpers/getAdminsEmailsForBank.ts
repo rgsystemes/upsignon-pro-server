@@ -4,14 +4,15 @@ import env from './env';
 export const getAdminEmailsForBank = async (
   bankId: number,
   forceSuperadmins: boolean = false,
+  onlySuperadminsReceivingShamirAlerts: boolean = false,
 ): Promise<string[]> => {
   const bankAdmins = await db.query(
     "SELECT email FROM admins AS a INNER JOIN admin_banks AS ag ON ag.admin_id = a.id WHERE a.admin_role != 'superadmin' AND ag.bank_id=$1",
     [bankId],
   );
   const superAdmins = await db.query(
-    "SELECT email FROM admins WHERE admin_role = 'superadmin'",
-    [],
+    "SELECT email FROM admins WHERE admin_role = 'superadmin' AND (receives_shamir_alerts OR NOT $1::boolean)",
+    [onlySuperadminsReceivingShamirAlerts],
   );
   let resultingAdminEmails: string[] = [];
   if (bankAdmins.rowCount != null && bankAdmins.rowCount > 0) {

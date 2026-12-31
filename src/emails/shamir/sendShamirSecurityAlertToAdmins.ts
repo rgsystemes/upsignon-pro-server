@@ -26,8 +26,7 @@ export const sendShamirSecurityAlertToAdmins = async ({
     const safeBankName = inputSanitizer.cleanForHTMLInjections(bankName);
     const safeBankUrl = inputSanitizer.cleanForHTMLInjections(bankUrl);
 
-    const adminEmails = await getAdminEmailsForBank(bankId, true);
-    if (adminEmails.length === 0) return;
+    const adminEmails = await getAdminEmailsForBank(bankId, true, true);
 
     const { html, text, subject } = await buildEmail({
       templateName: 'shamirSecurityAlert',
@@ -42,8 +41,9 @@ export const sendShamirSecurityAlertToAdmins = async ({
 
     await transporter.sendMail({
       from: emailConfig.EMAIL_SENDING_ADDRESS,
-      to: adminEmails,
-      cc: septeoSupportEmail,
+      to: septeoSupportEmail,
+      // admins of a bank and superadmins must not see each other's addresses
+      bcc: adminEmails,
       replyTo: septeoSupportEmail,
       subject: subject,
       text: text,
