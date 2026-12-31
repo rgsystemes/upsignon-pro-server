@@ -27,13 +27,16 @@ export const sendPasswordResetRequestNotificationToAdmins = async (
       },
     });
 
-    transporter.sendMail({
-      from: emailConfig.EMAIL_SENDING_ADDRESS,
-      to: adminEmails,
-      subject: subject,
-      text: text,
-      html: html,
-    });
+    // not awaited, so failures must be caught here
+    transporter
+      .sendMail({
+        from: emailConfig.EMAIL_SENDING_ADDRESS,
+        to: adminEmails,
+        subject: subject,
+        text: text,
+        html: html,
+      })
+      .catch((e) => logError('ERROR sending password reset admin notification email:', e));
   } catch (e) {
     logError('ERROR sending password reset admin notification email:', e);
   }
